@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Mini Dodge — inspired by LoL Dodge Game</title>
+<style>
+:root{
+    --bg:#0f1724; --panel:#0b1220; --accent:#7dd3fc; --danger:#fb7185;
+    --player:#f8fafc; --font:Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+}
+html,body{height:100%; margin:0; font-family:var(--font); background:linear-gradient(180deg,#071024 0%, #081627 100%); color:#fff}
+.wrap{display:flex; gap:16px; padding:18px; box-sizing:border-box; align-items:flex-start; max-width:1100px; margin:20px auto;}
+#game { background: radial-gradient(circle at 20% 20%, rgba(125,211,252,0.03) 0%, rgba(0,0,0,0.3) 60%); border-radius:12px; padding:8px; box-shadow: 0 6px 30px rgba(0,0,0,0.6); }
+canvas{ display:block; background:#071428; border-radius:8px; }
+.panel{ width:300px; background:rgba(255,255,255,0.03); padding:12px; border-radius:12px; box-shadow: 0 4px 18px rgba(2,6,23,0.6); }
+h1{ margin:0 0 6px 0; font-size:18px; color:var(--accent) }
+p.small{ margin:6px 0 12px 0; font-size:13px; opacity:0.9 }
+button { background:var(--accent); border:none; color:#052025; padding:8px 10px; border-radius:8px; cursor:pointer; font-weight:600; }
+.muted{ opacity:0.8; font-size:13px; }
+.stat{ display:flex; justify-content:space-between; margin:8px 0; font-weight:600; }
+.controls{ font-size:13px; margin-top:12px; color:#cfeffb; }
+footer { margin-top:14px; font-size:12px; color:#9fbfcc; }
+small.note{ display:block; margin-top:8px; font-size:12px; color:#9fbfcc; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<div id="game">
+    <canvas id="canvas" width="740" height="500"></canvas>
+</div>
+
+<div class="panel">
+    <h1>Mini Dodge — warmup</h1>
+    <p class="small">Move with WASD / arrow keys. Dodge incoming skillshots. Survive as long as possible. Inspired by LoL Dodge Game. :contentReference[oaicite:1]{index=1}</p>
+
+    <div class="stat"><span>Score</span><span id="score">0</span></div>
+    <div class="stat"><span>Time Alive</span><span id="time">0.0s</span></div>
+    <div class="stat"><span>Skillshots</span><span id="shots">0</span></div>
+
+    <div style="display:flex;gap:8px;margin-top:10px;">
+    <button id="startBtn">Start</button>
+    <button id="pauseBtn">Pause</button>
+    <button id="resetBtn">Reset</button>
+    </div>
+
+    <div class="controls">
+    <div style="margin-top:8px"><strong>Controls</strong></div>
+    <div>Move: WASD or ↑↓←→</div>
+    <div>Pause: P</div>
+    <small class="note">This is a compact example. Add patterns, skins, and more attack types to match the full site.</small>
+    </div>
+
+    <footer>Not affiliated with Riot Games / League of Legends.</footer>
+</div>
+</div>
+
+<script>
+/*
+Mini Dodge
+- Single-file HTML canvas game inspired by loldodgegame.com
+- Player is a circle that moves via keyboard
+- Skillshots spawn from edges, move in straight lines or targeted bursts
+- Collision detection: circle vs circle
+*/
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+let last = performance.now();
+let running = false;
+let paused = false;
+let score = 0;
+let aliveTime = 0;
+let spawnTimer = 0;
+let spawnInterval = 1200; // ms
+let difficultyTimer = 0;
+
+const ui = {
+score: document.getElementById('score'),
+time: document.getElementById('time'),
+shots: document.getElementById('shots'),
+startBtn: document.getElementById('startBtn'),
+pauseBtn: document.getElementById('pauseBtn'),
+resetBtn: document.getElementById('resetBtn'),
+};
+
+const keys = {};
+window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if(e.key === 'p' || e.key === 'P') togglePause(); });
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+ui.startBtn.onclick = () => { startGame(); };
+ui.pauseBtn.onclick = () => { togglePause(); };
+ui.resetBtn.onclick = () => { resetGame(); };
+
+const W = canvas.width, H = canvas.height;
+
+const player = {
+x: W/2, y: H/2, r: 12, speed: 220, alive: true
+};
+
+const skillshots = [];
+
+/* Utility helpers */
+function rand(min, max){ return Math.random()*(max-min)+min; }
+function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
+
+/* Spawn types
+- basic: straight from top/bottom/left/right
+- aimed: spawns from edge aimed at player position at spawn time
+- arc: multiple projectiles in cone
+*/
+function spawnSkillshot(type){
+  const edge = Math.floor(rand(0,4)); // 0 top,1 right,2 bottom,3 left
+let x,y,vx,vy,speed;
+  speed = rand(130, 260) * (1 + Math.min(1, difficultyTimer/15000)); // scale with time
+
+if(type === 'basic'){
+    if(edge === 0){ x = rand(0,W); y = -10; vx = 0; vy = speed; }
+    if(edge === 2){ x = rand(0,W); y = H+10; vx = 0; vy = -speed; }
+    if(edge === 1){ x = W+10; y = rand(0,H); vx = -speed; vy = 0; }
+    if(edge === 3){ x = -10; y = rand(0,H); vx = speed; vy = 0; }
+    skillshots.push({x,y,vx,vy,r:8,kind:'basic',color:'#fca5a5'});
+} else if(type === 'aimed'){
+    if(edge === 0){ x = rand(0,W); y = -10; }
+    if(edge === 2){ x = rand(0,W); y = H+10; }
+    if(edge === 1){ x = W+10; y = rand(0,H); }
+    if(edge === 3){ x = -10; y = rand(0,H); }
+    const angle = Math.atan2(player.y - y, player.x - x);
+    vx = Math.cos(angle) * speed;
+    vy = Math.sin(angle) * speed;
+    skillshots.push({x,y,vx,vy,r:9,kind:'aimed',color:'#fef08a'});
+} else if(type === 'arc'){
+    // spawn cluster of 5 from same edge spread toward player
+    let baseX, baseY;
+    if(edge === 0){ baseX = rand(0,W); baseY = -10; }
+    if(edge === 2){ baseX = rand(0,W); baseY = H+10; }
+    if(edge === 1){ baseX = W+10; baseY = rand(0,H); }
+    if(edge === 3){ baseX = -10; baseY = rand(0,H); }
+    const centerAngle = Math.atan2(player.y-baseY, player.x-baseX);
+    const spread = 0.6; // radians
+    for(let i=0;i<5;i++){
+      const a = centerAngle + ( (i-2)/(4) ) * spread;
+      const vx2 = Math.cos(a) * speed * (0.9 + Math.random()*0.3);
+      const vy2 = Math.sin(a) * speed * (0.9 + Math.random()*0.3);
+    skillshots.push({x:baseX,y:baseY,vx:vx2,vy:vy2,r:7,kind:'arc',color:'#93c5fd'});
+    }
+}
+}
+
+/* Game loop */
+function startGame(){
+resetGame();
+running = true;
+paused = false;
+last = performance.now();
+requestAnimationFrame(loop);
+}
+
+function resetGame(){
+score = 0; aliveTime = 0; spawnTimer = 0; difficultyTimer = 0;
+skillshots.length = 0;
+player.x = W/2; player.y = H/2; player.alive = true;
+updateUI();
+}
+
+function togglePause(){
+paused = !paused;
+ui.pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+if(!paused && running) {
+    last = performance.now();
+    requestAnimationFrame(loop);
+}
+}
+
+function endGame(){
+running = false;
+player.alive = false;
+ui.startBtn.textContent = 'Restart';
+  // simple high-score console
+console.log('Game Over! Score:', score.toFixed(0));
+}
+
+function updateUI(){
+ui.score.textContent = Math.floor(score);
+ui.time.textContent = (aliveTime/1000).toFixed(1) + 's';
+ui.shots.textContent = skillshots.length;
+}
+
+function loop(now){
+if(!running || paused) return;
+  const dt = Math.min(40, now - last); // cap dt for stability (ms)
+last = now;
+aliveTime += dt;
+difficultyTimer += dt;
+spawnTimer += dt;
+
+  // increase spawn frequency over time
+  if(spawnTimer > spawnInterval * Math.max(0.5, 1 - difficultyTimer/80000)){
+    spawnTimer = 0;
+    // choose spawn type by probability scaled with difficulty
+    const p = Math.min(0.9, difficultyTimer/20000);
+    const r = Math.random();
+    if(r < 0.5) spawnSkillshot('basic');
+    else if(r < 0.8) spawnSkillshot('aimed');
+    else spawnSkillshot('arc');
+}
+
+  // update player movement
+let moveX = 0, moveY = 0;
+if(keys['w'] || keys['arrowup']) moveY -= 1;
+if(keys['s'] || keys['arrowdown']) moveY += 1;
+if(keys['a'] || keys['arrowleft']) moveX -= 1;
+if(keys['d'] || keys['arrowright']) moveX += 1;
+const len = Math.hypot(moveX, moveY) || 1;
+  player.x += (moveX/len) * player.speed * (dt/1000);
+  player.y += (moveY/len) * player.speed * (dt/1000);
+
+  // clamp
+player.x = Math.max(player.r, Math.min(W-player.r, player.x));
+player.y = Math.max(player.r, Math.min(H-player.r, player.y));
+
+  // update skillshots
+for(let i = skillshots.length-1; i>=0; i--){
+    const s = skillshots[i];
+    s.x += s.vx * (dt/1000);
+    s.y += s.vy * (dt/1000);
+
+    // remove off-screen with margin
+    if(s.x < -80 || s.x > W+80 || s.y < -80 || s.y > H+80){
+    skillshots.splice(i,1);
+    continue;
+    }
+
+    // collision: circle-circle
+    const d = Math.hypot(s.x - player.x, s.y - player.y);
+    if(d < s.r + player.r){
+      // hit!
+    endGame();
+    break;
+    }
+}
+
+  // scoring: 0.01 points per ms survived
+  score += dt * 0.01;
+
+  // draw
+render();
+
+updateUI();
+
+if(running && player.alive) requestAnimationFrame(loop);
+}
+
+/* Rendering */
+function render(){
+ctx.clearRect(0,0,W,H);
+
+  // subtle grid/background
+ctx.save();
+ctx.globalAlpha = 0.06;
+ctx.fillStyle = '#ffffff';
+for(let gx=0; gx<W; gx+=40){
+    ctx.fillRect(gx,0,1,H);
+}
+for(let gy=0; gy<H; gy+=40){
+    ctx.fillRect(0,gy,W,1);
+}
+ctx.restore();
+
+  // draw player (simple champion circle with glow)
+ctx.save();
+ctx.beginPath();
+const grad = ctx.createRadialGradient(player.x-6, player.y-6, 2, player.x, player.y, player.r*2.5);
+grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+grad.addColorStop(1, 'rgba(125,211,252,0.06)');
+ctx.fillStyle = grad;
+ctx.arc(player.x, player.y, player.r, 0, Math.PI*2);
+ctx.fill();
+ctx.restore();
+
+  // draw skillshots
+for(const s of skillshots){
+    ctx.save();
+    ctx.beginPath();
+    ctx.fillStyle = s.color || '#fca5a5';
+    // little tail for direction
+    ctx.moveTo(s.x - s.vx*0.02, s.y - s.vy*0.02);
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+}
+
+  // HUD hint
+if(!running){
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(W/2-160,H/2-36,320,72);
+    ctx.fillStyle = '#bfefff';
+    ctx.textAlign = 'center';
+    ctx.font = '18px system-ui';
+    ctx.fillText('Press Start to play', W/2, H/2-4);
+    ctx.font = '12px system-ui';
+    ctx.fillText('Use WASD / Arrows. Survive as long as possible!', W/2, H/2+16);
+    ctx.restore();
+}
+
+  // if game over overlay
+if(!player.alive && score>0){
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#ffb4c6';
+    ctx.textAlign = 'center';
+    ctx.font = '28px system-ui';
+    ctx.fillText('You were hit!', W/2, H/2-10);
+    ctx.font = '18px system-ui';
+    ctx.fillStyle = '#fff';
+    ctx.fillText('Final score: ' + Math.floor(score), W/2, H/2+20);
+    ctx.restore();
+}
+}
+
+/* Make canvas responsive */
+function fitCanvas(){
+const maxW = Math.min(window.innerWidth - 380, 740);
+canvas.width = Math.max(480, maxW);
+  canvas.height = Math.max(340, Math.round(canvas.width * 500/740));
+  // update bounds
+  // Note: For simplicity we won't scale positions on resize.
+}
+window.addEventListener('resize', () => {
+fitCanvas();
+render();
+});
+fitCanvas();
+render();
+
+</script>
